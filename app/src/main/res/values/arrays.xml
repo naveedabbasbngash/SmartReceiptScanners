@@ -1,0 +1,6 @@
+<resources>
+    <string-array name="scan_options">
+        <item>Camera</item>
+        <item>Gallery</item>
+    </string-array>
+</resources>

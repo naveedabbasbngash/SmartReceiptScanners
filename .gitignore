@@ -1,0 +1,33 @@
+# Gradle
+.gradle/
+**/build/
+**/captures/
+**/.cxx/
+
+# Android Studio
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Local configs
+local.properties
+.keystore
+**/google-services.json
+**/GoogleService-Info.plist
+
+# Generated
+*.apk
+*.aab
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jetpack Compose previews
+**/build/**/compose-*/**
+
+# Cache
+/.kotlin
+/.cache
