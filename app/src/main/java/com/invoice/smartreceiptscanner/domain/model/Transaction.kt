@@ -5,10 +5,12 @@ data class Transaction(
     val amount: String = "",
     val date: String = "",
     val time: String = "",
-    val receiver: String = "",
-    val receiverAccount: String = "",
+    val bank: String = "",
     val sender: String = "",
     val senderAccount: String = "",
-    val bank: String = "",
-    val format: String = "generic"
+    val receiver: String = "",
+    val receiverAccount: String = "",
+    val format: String = "",
+    val transactionType: String? = null, // ✅ Add this
+    val feeCharges: String? = null      // ✅ Add this
 )

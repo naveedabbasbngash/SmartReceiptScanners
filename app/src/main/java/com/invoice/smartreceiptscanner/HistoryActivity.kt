@@ -1,5 +1,6 @@
 package com.invoice.smartreceiptscanner
 
+import androidx.compose.foundation.text.KeyboardOptions
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.invoice.smartreceiptscanner.data.model.ReceiptEntity
@@ -46,38 +48,30 @@ fun HistoryScreen(vm: HistoryViewModel) {
     val context = LocalContext.current
     val receipts by vm.receipts.collectAsState()
 
-    // filter dialog state
     var showDialog by remember { mutableStateOf(false) }
     var dialogType by remember { mutableStateOf("") }
-    var input1 by remember { mutableStateOf("") }
-    var input2 by remember { mutableStateOf("") }
 
-    // top selected filter text
     var selectedFilter by remember { mutableStateOf("All Payments") }
-
+    var pendingDelete by remember { mutableStateOf<ReceiptEntity?>(null) }
     LaunchedEffect(Unit) { vm.loadAllReceipts() }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("History", style = MaterialTheme.typography.titleLarge) }
-            )
-        }
+        topBar = { TopAppBar(title = { Text("History", style = MaterialTheme.typography.titleLarge) }) }
     ) { padding ->
         Column(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
         ) {
-            // Filter dropdown
             FilterDropdown(
                 selectedFilter = selectedFilter,
                 onFilterSelected = { filter ->
                     selectedFilter = filter
                     when (filter) {
-                        "All Payments" -> vm.loadAllReceipts()
-                        "EasyPaisa Payments" -> vm.loadEasyPaisa()
-                        "JazzCash Payments" -> vm.loadJazzCash()
+                        "All Payments"       -> vm.loadAllReceipts()
+                        // Use providerTag-based filters (robust against wrong OCR bank text)
+                        "EasyPaisa Payments" -> vm.getByProvider("EASYPAISA")
+                        "JazzCash Payments"  -> vm.getByProvider("JAZZCASH")
 
                         "Payments to Account",
                         "Payments from Account",
@@ -93,15 +87,10 @@ fun HistoryScreen(vm: HistoryViewModel) {
                     }
                 }
             )
-
             Spacer(Modifier.height(8.dp))
 
             if (receipts.isEmpty()) {
-                // empty state
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
@@ -126,9 +115,13 @@ fun HistoryScreen(vm: HistoryViewModel) {
                         ReceiptCard(
                             receipt = receipt,
                             onShare = { r ->
+                                // Your PdfInvoiceGenerator should decide the layout based on r.providerTag
                                 val uri = PdfInvoiceGenerator.createReceiptPdf(context, r)
                                 ShareUtils.sharePdf(context, uri)
-                            }
+                            },
+                            onDelete = { r -> pendingDelete = r } // triggers confirm dialog
+
+
                         )
                     }
                 }
@@ -139,91 +132,195 @@ fun HistoryScreen(vm: HistoryViewModel) {
     if (showDialog) {
         FilterInputDialog(
             type = dialogType,
-            onDismiss = { showDialog = false; input1 = ""; input2 = "" },
+            onDismiss = { showDialog = false },
             onApply = { a, b ->
                 when (dialogType) {
-                    "Payments to Account" -> vm.getPaymentsToAccount(a)
+                    "Payments to Account"   -> vm.getPaymentsToAccount(a)
                     "Payments from Account" -> vm.getPaymentsFromAccount(a)
-                    "Payments to Receiver" -> vm.getPaymentsToReceiver("%$a%")
-                    "Payments from Sender" -> vm.getPaymentsFromSender("%$a%")
-                    "Payments by Date" -> vm.getPaymentsByDate(a)
-                    "Payments by Bank" -> vm.getPaymentsByBank("%$a%")
-                    "Payments Between Dates" -> vm.getPaymentsBetweenDates(a, b)
-                    "Payments by Amount Range" -> vm.getPaymentsByAmountRange(a.toDoubleOrNull() ?: 0.0, b.toDoubleOrNull() ?: 0.0)
+                    "Payments to Receiver"  -> vm.getPaymentsToReceiver("%$a%")
+                    "Payments from Sender"  -> vm.getPaymentsFromSender("%$a%")
+                    "Payments by Date"      -> vm.getPaymentsByDate(a)
+                    "Payments by Bank"      -> vm.getPaymentsByBank("%$a%") // still uses bank text filter
+                    "Payments Between Dates"-> vm.getPaymentsBetweenDates(a, b)
+                    "Payments by Amount Range" ->
+                        vm.getPaymentsByAmountRange(a.toDoubleOrNull() ?: 0.0, b.toDoubleOrNull() ?: 0.0)
                 }
                 showDialog = false
-                input1 = ""; input2 = ""
+            }
+        )
+    }
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete receipt?") },
+            text = { Text("TID: ${pendingDelete!!.tid}\nThis action cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    // call your VM delete
+                    vm.deleteReceipt(pendingDelete!!.tid)
+                    pendingDelete = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
             }
         )
     }
 }
-
 @Composable
 private fun FilterInputDialog(
     type: String,
     onDismiss: () -> Unit,
     onApply: (String, String) -> Unit
 ) {
-    var input1 by remember { mutableStateOf("") }
-    var input2 by remember { mutableStateOf("") }
+    val context = LocalContext.current
 
-    val needsTwo =
-        type == "Payments Between Dates" || type == "Payments by Amount Range"
+    var input1 by remember { mutableStateOf("") } // date or value #1
+    var input2 by remember { mutableStateOf("") } // date or value #2 (when needed)
+
+    val needsTwo = type == "Payments Between Dates"
+    val needsDate1 = type == "Payments by Date" || type == "Payments Between Dates"
+    val needsDate2 = type == "Payments Between Dates"
+    var pendingDelete by remember { mutableStateOf<ReceiptEntity?>(null) }
+    fun showDatePicker(
+        prefill: String?,
+        onPicked: (String) -> Unit
+    ) {
+        // Init with today or parsed prefill
+        val cal = java.util.Calendar.getInstance().apply {
+            if (!prefill.isNullOrBlank()) {
+                // Expecting YYYY-MM-DD
+                runCatching {
+                    val parts = prefill.split("-")
+                    set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
+                }
+            }
+        }
+        val dp = android.app.DatePickerDialog(
+            context,
+            { _, y, m, d ->
+                // Always format YYYY-MM-DD
+                val mm = (m + 1).toString().padStart(2, '0')
+                val dd = d.toString().padStart(2, '0')
+                onPicked("$y-$mm-$dd")
+            },
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH),
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        dp.show()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Enter details • $type") },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = input1,
-                    onValueChange = { input1 = it },
-                    label = {
-                        Text(
-                            when (type) {
-                                "Payments to Account" -> "Account #"
-                                "Payments from Account" -> "Account #"
-                                "Payments to Receiver" -> "Receiver name (e.g. Ali)"
-                                "Payments from Sender" -> "Sender name (e.g. Ahmed)"
-                                "Payments by Date" -> "Date (e.g. 2025-08-07)"
-                                "Payments by Bank" -> "Bank (e.g. JazzCash)"
-                                "Payments Between Dates" -> "Start date (YYYY-MM-DD)"
-                                "Payments by Amount Range" -> "Min amount"
-                                else -> "Value"
-                            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                // Row 1
+                when {
+                    // DATE #1 (single or start date)
+                    needsDate1 -> {
+                        OutlinedTextField(
+                            value = input1,
+                            onValueChange = { /* no keyboard edit; use picker */ },
+                            label = {
+                                Text(
+                                    if (type == "Payments by Date") "Date"
+                                    else "Start date"
+                                )
+                            },
+                            singleLine = true,
+                            readOnly = true,
+                            trailingIcon = {
+                                TextButton(onClick = {
+                                    showDatePicker(input1) { picked -> input1 = picked }
+                                }) { Text("Pick") }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    },
-                    singleLine = true
-                )
-                if (needsTwo) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = input2,
-                        onValueChange = { input2 = it },
-                        label = {
-                            Text(
-                                if (type == "Payments Between Dates") "End date (YYYY-MM-DD)"
-                                else "Max amount"
-                            )
-                        },
-                        singleLine = true
-                    )
-                }
+                    }
+                    // OTHER (text value)
+                    type == "Payments to Account" ||
+                            type == "Payments from Account" ||
+                            type == "Payments to Receiver" ||
+                            type == "Payments from Sender" ||
+                            type == "Payments by Bank" -> {
+                        OutlinedTextField(
+                            value = input1,
+                            onValueChange = { input1 = it },
+                            label = {
+                                Text(
+                                    when (type) {
+                                        "Payments to Account"   -> "Account #"
+                                        "Payments from Account" -> "Account #"
+                                        "Payments to Receiver"  -> "Receiver name (e.g. Ali)"
+                                        "Payments from Sender"  -> "Sender name (e.g. Ahmed)"
+                                        else                    -> "Bank (e.g. JazzCash)"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    // AMOUNT RANGE (min)
+                    type == "Payments by Amount Range" -> {
+                        OutlinedTextField(
+                            value = input1,
+                            onValueChange = { input1 = it },
+                            label = { Text("Min amount") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }                }
+
+                // Row 2 (only when needed)
+                when {
+                    // DATE #2 (end date)
+                    needsDate2 -> {
+                        OutlinedTextField(
+                            value = input2,
+                            onValueChange = { /* read-only */ },
+                            label = { Text("End date") },
+                            singleLine = true,
+                            readOnly = true,
+                            trailingIcon = {
+                                TextButton(onClick = {
+                                    showDatePicker(input2) { picked -> input2 = picked }
+                                }) { Text("Pick") }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    // AMOUNT RANGE (max)
+                    type == "Payments by Amount Range" -> {
+                        OutlinedTextField(
+                            value = input2,
+                            onValueChange = { input2 = it },
+                            label = { Text("Max amount") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(input1, input2) }) {
-                Text("Apply")
-            }
+            TextButton(
+                onClick = {
+                    onApply(input1.trim(), input2.trim())
+                }
+            ) { Text("Apply") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
-
 @Composable
 fun FilterDropdown(
     selectedFilter: String,
@@ -243,7 +340,6 @@ fun FilterDropdown(
         "Payments by Bank",
         "Payments by Amount Range"
     )
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -272,13 +368,28 @@ fun FilterDropdown(
 fun ReceiptCard(
     receipt: ReceiptEntity,
     onShare: (ReceiptEntity) -> Unit,
+    onDelete: (ReceiptEntity) -> Unit, // NEW PARAM
     modifier: Modifier = Modifier
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val outline = MaterialTheme.colorScheme.outlineVariant
+    val primary   = MaterialTheme.colorScheme.primary
+    val outline   = MaterialTheme.colorScheme.outlineVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val surface = MaterialTheme.colorScheme.surface
-    val tonal = MaterialTheme.colorScheme.surfaceVariant
+    val surface   = MaterialTheme.colorScheme.surface
+    val tonal     = MaterialTheme.colorScheme.surfaceVariant
+
+    // Prefer providerTag -> normalizedBank -> bank
+    val displayBank = remember(receipt.providerTag, receipt.normalizedBank, receipt.bank) {
+        when {
+            receipt.providerTag.isNotBlank() -> when (receipt.providerTag.uppercase()) {
+                "JAZZCASH"  -> "JazzCash"
+                "EASYPAISA" -> "Easypaisa"
+                else        -> receipt.providerTag
+            }
+            receipt.normalizedBank.isNotBlank() -> receipt.normalizedBank
+            receipt.bank.isNotBlank() -> receipt.bank
+            else -> "Unknown Bank"
+        }
+    }
 
     Card(
         modifier = modifier
@@ -290,7 +401,7 @@ fun ReceiptCard(
     ) {
         Column(Modifier.padding(16.dp)) {
 
-            // Header: bank avatar + name + amount pill
+            // Header
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -299,17 +410,15 @@ fun ReceiptCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = (receipt.bank.ifBlank { "—" }).first().uppercase(),
+                        text = displayBank.firstOrNull()?.uppercase() ?: "—",
                         style = MaterialTheme.typography.titleMedium,
                         color = primary
                     )
                 }
-
                 Spacer(Modifier.width(12.dp))
-
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = receipt.bank.ifBlank { "Unknown Bank" },
+                        text = displayBank,
                         style = MaterialTheme.typography.titleMedium,
                         color = onSurface,
                         maxLines = 1,
@@ -323,7 +432,6 @@ fun ReceiptCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
                 AmountPill(amount = receipt.amount)
             }
 
@@ -373,7 +481,7 @@ fun ReceiptCard(
                 )
             }
 
-            // Share
+            // Actions row: Share + Delete
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -382,19 +490,24 @@ fun ReceiptCard(
                 TextButton(onClick = { onShare(receipt) }) {
                     Text("Share PDF")
                 }
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = { onDelete(receipt) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
             }
+
         }
+
     }
 }
-
 @Composable
 private fun AmountPill(amount: String) {
     val bg = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     val fg = MaterialTheme.colorScheme.primary
-    Surface(
-        color = bg,
-        shape = RoundedCornerShape(999.dp)
-    ) {
+    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
         Text(
             text = if (amount.isBlank()) "—" else amount,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -429,10 +542,7 @@ private fun PartyColumn(
 
 @Composable
 private fun AssistChipLike(label: String) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
-    ) {
+    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

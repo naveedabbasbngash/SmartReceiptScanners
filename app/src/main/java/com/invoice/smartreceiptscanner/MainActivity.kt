@@ -2,10 +2,12 @@ package com.invoice.smartreceiptscanner
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,27 +25,112 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.invoice.smartreceiptscanner.licensing.ActivationManager
 import com.invoice.smartreceiptscanner.ui.theme.SmartReceiptScannerTheme
 
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
             SmartReceiptScannerTheme {
-                MainMenuScreen(
-                    onAddInvoiceClick = {
-                        startActivity(Intent(this, AddInvoiceActivity::class.java))
+                LicenseGate(
+                    onCheck = {
+                        android.util.Log.d("LIC", "LicenseGate: calling ensureActivated()…")
+                        val ok = ActivationManager.ensureActivated(this@MainActivity)
+                        android.util.Log.d("LIC", "LicenseGate: ensureActivated -> $ok")
+                        ok
                     },
-                    onHistoryClick = {
-                        startActivity(Intent(this, HistoryActivity::class.java))
+                    onFailure = {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Activation failed: seat limit or no network on first run.",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
+                ) {
+                    MainMenuScreen(
+                        onAddInvoiceClick = {
+                            startActivity(Intent(this, AddInvoiceActivity::class.java))
+                        },
+                        onHistoryClick = {
+                            startActivity(Intent(this, HistoryActivity::class.java))
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- License gate UI ---------------- */
+
+@Composable
+private fun LicenseGate(
+    onCheck: suspend () -> Boolean,           // suspending license check
+    onFailure: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    // Run the suspending check exactly once
+    val checkResult = produceState<Boolean?>(initialValue = null) {
+        try {
+            value = onCheck()
+        } catch (e: Exception) {
+            android.util.Log.e("LIC", "LicenseGate: exception during check", e)
+            value = false
+        }
+    }
+
+    when (checkResult.value) {
+        null -> CheckingScreen()
+        true -> content()
+        false -> {
+            // fire once
+            LaunchedEffect(Unit) { onFailure?.invoke() }
+            BlockedScreen()
+        }
+    }
+}
+
+@Composable
+private fun CheckingScreen() {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text("Verifying license…")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockedScreen() {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "Activation required",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "No seats available or activation failed.\nContact support to enable your device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
 }
+
+/* ---------------- Your existing UI ---------------- */
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,7 +138,6 @@ fun MainMenuScreen(
     onAddInvoiceClick: () -> Unit,
     onHistoryClick: () -> Unit
 ) {
-    // Soft branded gradient
     val grad = Brush.verticalGradient(
         colors = listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -63,13 +149,7 @@ fun MainMenuScreen(
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        "Smart Receipts",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                },
+                title = { /* empty, we show logo below */ },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = Color.Transparent
                 )
@@ -85,15 +165,17 @@ fun MainMenuScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically),
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.Top),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Hero title + subtitle
+                // Logo
+                LogoHeader()
+
+                // Title + subtitle
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "Scan. Parse. Save.",
+                        "NC MMBL Smart Scanner.",
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -105,7 +187,7 @@ fun MainMenuScreen(
                     )
                 }
 
-                // Action cards
+                // Actions
                 Column(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -129,16 +211,24 @@ fun MainMenuScreen(
                     )
                 }
 
-                // Footer tip
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    "All data is stored locally • TID is used as the primary key",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
+}
+
+@Composable
+fun LogoHeader() {
+    Image(
+        painter = painterResource(id = R.drawable.img_1),
+        contentDescription = "App Logo",
+        modifier = Modifier
+            .size(100.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .padding(10.dp)
+    )
+    Spacer(modifier = Modifier.height(10.dp))
 }
 
 @Composable
@@ -153,10 +243,7 @@ private fun ActionCard(
     var pressed by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val scale by animateFloatAsState(if (pressed) 0.98f else 1f, label = "press-scale")
-    val bg by animateColorAsState(
-        targetValue = container.copy(alpha = 0.12f),
-        label = "bg"
-    )
+    val bg by animateColorAsState(targetValue = container.copy(alpha = 0.12f), label = "bg")
 
     Surface(
         modifier = Modifier
@@ -184,7 +271,6 @@ private fun ActionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: icon + text
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -196,7 +282,7 @@ private fun ActionCard(
                     Icon(
                         imageVector = startIcon,
                         contentDescription = null,
-                        tint = Color.White, // high contrast
+                        tint = Color.White,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -216,7 +302,6 @@ private fun ActionCard(
                 }
             }
 
-            // Right emblem
             Box(
                 modifier = Modifier
                     .size(48.dp)

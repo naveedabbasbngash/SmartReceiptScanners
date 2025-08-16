@@ -15,19 +15,34 @@ import kotlin.math.min
 
 object PdfInvoiceGenerator {
 
-    // Entry point – decides which template to use
+    // Entry point – decide strictly by providerTag first, then normalizedBank, then bank, then format
     fun createReceiptPdf(context: Context, r: ReceiptEntity): Uri {
-        val bank = r.bank.lowercase()
+        val tag = r.providerTag.trim().uppercase(Locale.ROOT)
+        val norm = r.normalizedBank.trim()
+        val bank = r.bank.trim()
 
         return when {
-            "easy" in bank -> createEasypaisaPdf(context, r)
-            "jazz" in bank || "mobilink" in bank -> createJazzcashPdf(context, r) // your exact style
-            else -> createJazzcashPdf(context, r) // fallback
+            // 1) Strongest signal: provider tag you set at capture time
+            tag == "EASYPAISA" -> createEasypaisaPdf(context, r)
+            tag == "JAZZCASH"  -> createJazzcashPdf(context, r)
+
+            // 2) Next: normalized bank (what we derived & saved)
+            norm.equals("Easypaisa", ignoreCase = true) -> createEasypaisaPdf(context, r)
+            norm.equals("JazzCash",  ignoreCase = true) ||
+                    norm.contains("Mobilink", ignoreCase = true) -> createJazzcashPdf(context, r)
+
+            // 3) Fallback: raw bank string
+            bank.contains("easy", ignoreCase = true) -> createEasypaisaPdf(context, r)
+            bank.contains("jazz", ignoreCase = true) ||
+                    bank.contains("mobilink", ignoreCase = true) -> createJazzcashPdf(context, r)
+
+            // 4) Last resort: default to JazzCash layout
+            else -> createJazzcashPdf(context, r)
         }
     }
 
     // -----------------------------
-    // JAZZCASH (exact style you pasted)
+    // JAZZCASH (your exact style)
     // -----------------------------
     private fun createJazzcashPdf(context: Context, r: ReceiptEntity): Uri {
         val pageWidth = 1080
@@ -48,9 +63,8 @@ object PdfInvoiceGenerator {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         c.drawColor(bg)
 
-        // Scallops: top only (we'll place bottom scallops later exactly under the footer)
+        // Scallops: top only (bottom drawn after footer)
         drawScallops(c, pageWidth, top = true, color = accent)
-        // ❌ remove/avoid drawing bottom scallops here
 
         // Title — bigger
         var y = 128f
@@ -87,20 +101,20 @@ object PdfInvoiceGenerator {
 
         // Label/value columns (values aligned to a fixed left X)
         val labelX = 80f
-        val valueStartX = 630f   // shift to tweak value column alignment
+        val valueStartX = 630f
         val rowGap = 94f
 
         y += 94f
 
         fun row(label: String, value: String) {
-            // Label (bold, left)
+            // Label
             paint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             paint.textAlign = Paint.Align.LEFT
             paint.textSize = 42f
             paint.color = textPrimary
             c.drawText(label, labelX, y, paint)
 
-            // Value (normal, left) — fixed column so all values align
+            // Value (fixed left column)
             paint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             paint.textAlign = Paint.Align.LEFT
             paint.textSize = 42f
@@ -120,14 +134,12 @@ object PdfInvoiceGenerator {
 
         // Footer strip — tight to content
         val footerTop = y + 40f
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#ECECEC")
-        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#ECECEC") }
         c.drawRect(0f, footerTop, pageWidth.toFloat(), (pageHeight - 40f), footerPaint)
 
         // Left: MobilinkBank logo
         run {
-            val logo = BitmapFactory.decodeResource(context.resources, R.drawable.mobilink_land_scape)
+            val logo = BitmapFactory.decodeResource(context.resources, R.drawable.mobilinkdost_logo)
             logo?.let {
                 val maxH = 56f
                 val s = maxH / it.height
@@ -169,14 +181,16 @@ object PdfInvoiceGenerator {
             }
         }
 
-        // ⬇️ Draw **bottom scallops right under the footer** and end the page visually there
-        val pageBottomForScallops = (footerTop + 220f).toInt() // tweak 120f tighter/looser as you like (80–140)
-        drawScallops(c, pageWidth, top = false, color = accent, pageHeight = pageBottomForScallops)
+        // Bottom scallops placed exactly under footer to end the page visually
+        val pageBottomForScallops = (footerTop + 220f).toInt()
+        drawScallops(c, pageWidth, top = false, color = Color.BLACK, pageHeight = pageBottomForScallops)
 
         // Finish
         doc.finishPage(page)
         return writeAndShare(context, doc, "receipt_${r.tid}.pdf")
-    }    // -----------------------------
+    }
+
+    // -----------------------------
     // EASYPAISA (matches your screenshot)
     // -----------------------------
     private fun createEasypaisaPdf(context: Context, r: ReceiptEntity): Uri {
@@ -230,15 +244,14 @@ object PdfInvoiceGenerator {
         y += 40f
         drawBlueRule(c, card.left + 40f, y, card.right - 40f, blueRule)
 
-        // ---------- Date & Time row (custom layout like sample) ----------
+        // ---------- Date & Time row ----------
         val labelX = card.left + 48f
         val valueX = card.right - 48f
         val rowGap = 90f
 
-        // Baseline for this row
         y += rowGap
 
-        // Label (left)
+        // Label
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         p.textAlign = Paint.Align.LEFT
         p.textSize = 46f
@@ -246,25 +259,23 @@ object PdfInvoiceGenerator {
         c.drawText("Date & Time:", labelX, y, p)
 
         // Date (middle-left)
-        val dateX = valueX - 420f  // pushes date left so time can sit at the far right
+        val dateX = valueX - 420f
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         p.textAlign = Paint.Align.LEFT
         p.textSize = 52f
         p.color = primaryText
         c.drawText(r.date.ifBlank { "—" }, dateX, y, p)
 
-        // Time (right) + AM/PM (just underneath)
+        // Time (right) + AM/PM underneath
         val timeBits = r.time.trim().split(" ")
         val timeMain = if (timeBits.isNotEmpty()) timeBits[0] else r.time
         val timeAmPm = if (timeBits.size >= 2) timeBits[1] else ""
 
-        // time main (right aligned to column end)
         p.textAlign = Paint.Align.RIGHT
         p.textSize = 52f
         p.color = primaryText
         c.drawText(timeMain.ifBlank { "" }, valueX, y, p)
 
-        // AM/PM underneath, but still ABOVE the rule
         val ampmY = y + 42f
         if (timeAmPm.isNotBlank()) {
             p.textAlign = Paint.Align.RIGHT
@@ -273,10 +284,9 @@ object PdfInvoiceGenerator {
             c.drawText(timeAmPm, valueX, ampmY, p)
         }
 
-        // Single blue rule for the Date & Time row
-        val ruleY = ampmY + 26f   // small gap under AM/PM before the line
+        val ruleY = ampmY + 26f
         drawBlueRule(c, card.left + 40f, ruleY, card.right - 40f, blueRule)
-        y = ruleY   // continue from just below the line
+        y = ruleY
 
         // ---------- Standard rows ----------
         fun row(label: String, value: String) {
@@ -293,17 +303,17 @@ object PdfInvoiceGenerator {
             p.color = primaryText
             c.drawText(value.ifBlank { "—" }, valueX, y, p)
 
-            // rule under the row
             y += 30f
             drawBlueRule(c, card.left + 40f, y, card.right - 40f, blueRule)
         }
 
         row("Sender:", r.sender)
-        row("Receiver:", r.receiver) // number like your sample
+        row("Receiver:", r.receiver)
         row("Bank name:", r.bank.uppercase(Locale.getDefault()))
         row("Amount:", formatAmount(r.amount))
 
-        // Bottom logo (keeps aspect ratio; no oval/egg effect)
+        // Bottom logo (centered circle, aspect-correct)
+        // Bottom logo (centered circle, aspect-correct)
         val logoY = min(card.bottom - 130f, y + 180f)
         val rawBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.rec_icon)
         rawBitmap?.let { logoBitmap ->
@@ -314,17 +324,15 @@ object PdfInvoiceGenerator {
                 cx + desiredDiameter / 2f,
                 logoY + desiredDiameter / 2f
             )
-            // Draw inside a perfect circle clip to avoid stretching
+
             val layerId = c.saveLayer(dest, null)
-            c.drawOval(dest, Paint().apply { color = Color.TRANSPARENT })
             val clipPath = Path().apply { addOval(dest, Path.Direction.CW) }
             c.clipPath(clipPath)
-            // fitCenter
+
             val bmpRatio = logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
-            val boxRatio = 1f
             val dw: Float
             val dh: Float
-            if (bmpRatio > boxRatio) {
+            if (bmpRatio >= 1f) {
                 dw = dest.width()
                 dh = dw / bmpRatio
             } else {
@@ -336,18 +344,25 @@ object PdfInvoiceGenerator {
             c.drawBitmap(logoBitmap, null, RectF(left, top, left + dw, top + dh), null)
             c.restoreToCount(layerId)
 
-            // blue stroke ring
+            // Optional: draw a blue border ring
             val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 4f
                 color = blueRule
             }
+
+            // --- NEW: Draw title below the logo ---
+            p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            p.textSize = 48f
+            p.color = primaryText
+            p.textAlign = Paint.Align.CENTER
+            c.drawText("NC MMBL", cx, dest.bottom + 60f, p)
         }
 
-        // finish
         doc.finishPage(page)
         return writeAndShare(context, doc, "receipt_${r.tid}.pdf")
     }
+
     // -----------------------------
     // Helpers
     // -----------------------------
