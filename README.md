@@ -7,6 +7,7 @@ The app provides a unified receipt experience while keeping provider-specific fi
 ⸻
 
 ✨ Features
+
 	•	📷 OCR Receipt Scanning
 	•	Capture receipts via camera or gallery.
 	•	Powered by Google ML Kit for accurate text recognition.
@@ -39,6 +40,7 @@ The app provides a unified receipt experience while keeping provider-specific fi
 ⸻
 
 🛠 Tech Stack
+
 	•	Language: Kotlin
 	•	UI: Jetpack Compose + Material 3
 	•	OCR: Google ML Kit (on-device text recognition)
@@ -49,6 +51,7 @@ The app provides a unified receipt experience while keeping provider-specific fi
 ⸻
 
 🚀 How It Works
+
 	1.	Select or capture a receipt image.
 	2.	OCR engine extracts text.
 	3.	Parser auto-detects provider & extracts fields.
